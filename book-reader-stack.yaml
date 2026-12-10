@@ -1,0 +1,546 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Serverless Book Reader & Reading List application (English & pt-BR)
+  for AWS Academy Learner Lab using S3, REST API Gateway, Lambda, DynamoDB, and CloudWatch.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment environment name.
+
+  LambdaCodeBucket:
+    Type: String
+    Description: S3 bucket in the current AWS account containing book-reader-api.zip.
+
+  LambdaCodeKey:
+    Type: String
+    Default: book-reader-api.zip
+    Description: S3 object key for the Lambda zip package.
+
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address for CloudWatch error notifications.
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Resources:
+  # 1. Amazon S3 Bucket for Static Web Interface (EN / pt-BR)
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "book-reader-ui-${EnvironmentName}-${AWS::AccountId}"
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: FrontendBucket
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadForStaticWebsite
+            Effect: Allow
+            Principal: "*"
+            Action:
+              - s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+
+  # 2. Amazon DynamoDB Tables
+  BooksCatalogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "BookReader-Catalog-${EnvironmentName}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: BookId
+          AttributeType: S
+        - AttributeName: TitleLower
+          AttributeType: S
+        - AttributeName: AuthorLower
+          AttributeType: S
+        - AttributeName: EntityType
+          AttributeType: S
+      KeySchema:
+        - AttributeName: BookId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: TitleSearchIndex
+          KeySchema:
+            - AttributeName: EntityType
+              KeyType: HASH
+            - AttributeName: TitleLower
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: AuthorSearchIndex
+          KeySchema:
+            - AttributeName: EntityType
+              KeyType: HASH
+            - AttributeName: AuthorLower
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  UserProfileBooksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "BookReader-ProfileBooks-${EnvironmentName}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: UserId
+          AttributeType: S
+        - AttributeName: BookId
+          AttributeType: S
+        - AttributeName: Status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: UserId
+          KeyType: HASH
+        - AttributeName: BookId
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: UserStatusIndex
+          KeySchema:
+            - AttributeName: UserId
+              KeyType: HASH
+            - AttributeName: Status
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # 3. AWS Lambda Function using pre-created LabRole
+  BookReaderApiFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "BookReaderApi-${EnvironmentName}"
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/LabRole"
+      Timeout: 15
+      MemorySize: 256
+      Environment:
+        Variables:
+          BOOKS_TABLE: !Ref BooksCatalogTable
+          PROFILE_BOOKS_TABLE: !Ref UserProfileBooksTable
+          DEFAULT_LOCALE: en
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+
+  BookReaderLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: BookReaderApiFunction
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${BookReaderApiFunction}"
+      RetentionInDays: 14
+
+  # 4. Amazon API Gateway (REST API)
+  BookReaderRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "BookReaderRestApi-${EnvironmentName}"
+      Description: REST API for Book Reader application supporting EN and pt-BR.
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  # /books
+  BooksResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !GetAtt BookReaderRestApi.RootResourceId
+      PathPart: books
+
+  BooksGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BooksResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  BooksPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BooksResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  BooksOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BooksResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization,Accept-Language'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # /books/{bookId}
+  BookIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !Ref BooksResource
+      PathPart: "{bookId}"
+
+  BookIdPutMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BookIdResource
+      HttpMethod: PUT
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  BookIdDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BookIdResource
+      HttpMethod: DELETE
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  BookIdOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref BookIdResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization,Accept-Language'"
+              method.response.header.Access-Control-Allow-Methods: "'PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # /search
+  SearchResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !GetAtt BookReaderRestApi.RootResourceId
+      PathPart: search
+
+  SearchGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref SearchResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  SearchOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref SearchResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization,Accept-Language'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # /profiles/{userId}/books
+  ProfilesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !GetAtt BookReaderRestApi.RootResourceId
+      PathPart: profiles
+
+  ProfileUserIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !Ref ProfilesResource
+      PathPart: "{userId}"
+
+  ProfileBooksResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !Ref ProfileUserIdResource
+      PathPart: books
+
+  ProfileBooksGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBooksResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  ProfileBooksPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBooksResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  ProfileBooksOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBooksResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization,Accept-Language'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # /profiles/{userId}/books/{bookId}
+  ProfileBookIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ParentId: !Ref ProfileBooksResource
+      PathPart: "{bookId}"
+
+  ProfileBookIdPutMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBookIdResource
+      HttpMethod: PUT
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  ProfileBookIdDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBookIdResource
+      HttpMethod: DELETE
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BookReaderApiFunction.Arn}/invocations"
+
+  ProfileBookIdOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      ResourceId: !Ref ProfileBookIdResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization,Accept-Language'"
+              method.response.header.Access-Control-Allow-Methods: "'PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  BookReaderApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref BookReaderApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${BookReaderRestApi}/*/*/*"
+
+  BookReaderApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - BooksGetMethod
+      - BooksPostMethod
+      - BooksOptionsMethod
+      - BookIdPutMethod
+      - BookIdDeleteMethod
+      - BookIdOptionsMethod
+      - SearchGetMethod
+      - SearchOptionsMethod
+      - ProfileBooksGetMethod
+      - ProfileBooksPostMethod
+      - ProfileBooksOptionsMethod
+      - ProfileBookIdPutMethod
+      - ProfileBookIdDeleteMethod
+      - ProfileBookIdOptionsMethod
+    Properties:
+      RestApiId: !Ref BookReaderRestApi
+      StageName: !Ref EnvironmentName
+
+  # 5. Amazon CloudWatch Alarms
+  ErrorNotificationTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      TopicName: !Sub "BookReaderErrors-${EnvironmentName}"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "BookReader-LambdaErrors-${EnvironmentName}"
+      AlarmDescription: Alerts when the Book Reader Lambda function records errors.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BookReaderApiFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If
+        - HasAlarmEmail
+        - [!Ref ErrorNotificationTopic]
+        - !Ref AWS::NoValue
+
+  Api4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "BookReader-Api4XX-${EnvironmentName}"
+      AlarmDescription: Alerts on elevated 4XX client errors from API Gateway.
+      Namespace: AWS/ApiGateway
+      MetricName: 4XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub "BookReaderRestApi-${EnvironmentName}"
+        - Name: Stage
+          Value: !Ref EnvironmentName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 25
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  RestApiEndpoint:
+    Description: Base invoke URL for the REST API.
+    Value: !Sub "https://${BookReaderRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}"
+
+  FrontendWebsiteUrl:
+    Description: Static S3 website URL for the bilingual (EN / pt-BR) interface.
+    Value: !GetAtt FrontendBucket.WebsiteURL
+
+  FrontendBucketName:
+    Description: S3 bucket name for uploading index.html.
+    Value: !Ref FrontendBucket
+
+  BooksCatalogTableName:
+    Description: DynamoDB table storing canonical book records.
+    Value: !Ref BooksCatalogTable
+
+  UserProfileBooksTableName:
+    Description: DynamoDB table storing user profile reading lists and statuses.
+    Value: !Ref UserProfileBooksTable
+
+  LambdaFunctionName:
+    Description: Deployed AWS Lambda function name.
+    Value: !Ref BookReaderApiFunction

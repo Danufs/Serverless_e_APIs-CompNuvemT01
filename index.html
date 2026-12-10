@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Book Reader</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+    section { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; margin-bottom: 1.25rem; }
+    .row { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; align-items: flex-start; }
+    .switch-bar, .actions, .inline-edit { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .switch-bar { margin-bottom: 0.9rem; }
+    .autocomplete-wrap { position: relative; min-width: 210px; }
+    .autocomplete-wrap input { width: 100%; box-sizing: border-box; }
+    .preview-list {
+      position: absolute; top: 100%; left: 0; right: 0; z-index: 20;
+      background: #fff; border: 1px solid #cbd5e1; border-radius: 6px;
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12); margin-top: 2px;
+      max-height: 220px; overflow-y: auto; display: none;
+    }
+    .preview-list.open { display: block; }
+    .preview-item {
+      padding: 0.5rem 0.75rem; cursor: pointer; border-bottom: 1px solid #f1f5f9;
+      font-size: 0.9rem; display: flex; justify-content: space-between; gap: 0.5rem;
+    }
+    .preview-item:last-child { border-bottom: none; }
+    .preview-item:hover { background: #eff6ff; }
+    .preview-badge { font-size: 0.75rem; color: #1d4ed8; background: #dbeafe; padding: 0.1rem 0.4rem; border-radius: 4px; white-space: nowrap; }
+    input, select, button { padding: 0.5rem 0.75rem; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.95rem; }
+    button { background: #1d4ed8; color: #fff; border: none; cursor: pointer; }
+    button.secondary { background: #475569; }
+    button.success { background: #15803d; }
+    button.danger { background: #dc2626; }
+    button.tab-inactive { background: #e2e8f0; color: #1e293b; }
+    .card { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.6rem; border-bottom: 1px solid #f1f5f9; }
+    .banner { display: none; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 1rem; }
+    .banner.error { display: flex; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .banner.success { display: flex; background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+    .banner-close { background: transparent; color: inherit; border: none; padding: 0.1rem 0.35rem; font-size: 1.2rem; line-height: 1; font-weight: bold; }
+    .banner-close:hover { opacity: 0.75; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="t-title">Book Reader</h1>
+    <div>
+      <button class="secondary" onclick="setLang('en')">English</button>
+      <button class="secondary" onclick="setLang('pt-br')">Português (BR)</button>
+    </div>
+  </header>
+
+  <div id="feedbackBanner" class="banner" role="alert">
+    <span id="feedbackText"></span>
+    <button type="button" class="banner-close" id="btn-close-banner" onclick="hideBanner()" aria-label="Close">&times;</button>
+  </div>
+
+  <section>
+    <h2 id="t-search-heading">Search Books & Profiles</h2>
+    <div class="row">
+      <select id="searchType" onchange="hidePreview('searchPreview')">
+        <option value="books" id="t-opt-books">Books</option>
+        <option value="profiles" id="t-opt-profiles">Profiles</option>
+      </select>
+      <div class="autocomplete-wrap">
+        <input id="searchQuery" autocomplete="off" placeholder="Title, author, or profile ID..." oninput="handleSearchPreviewInput()" />
+        <div id="searchPreview" class="preview-list"></div>
+      </div>
+      <button id="t-btn-search" onclick="runSearch()">Search</button>
+    </div>
+    <div id="searchResults"></div>
+  </section>
+
+  <section>
+    <h2 id="t-add-heading">Add Books</h2>
+    <div class="switch-bar">
+      <button id="tab-profile" onclick="setAddMode('profile')">Add to Profile</button>
+      <button id="tab-library" class="tab-inactive" onclick="setAddMode('library')">Library Only</button>
+    </div>
+
+    <div id="mode-profile-form">
+      <div class="row">
+        <input id="profileUserId" placeholder="Profile ID (e.g. ana)" />
+        <div class="autocomplete-wrap">
+          <input id="bookTitleProfile" autocomplete="off" placeholder="Book Title" oninput="handleProfileTitleInput()" />
+          <div id="profileTitlePreview" class="preview-list"></div>
+        </div>
+        <input id="bookAuthorProfile" placeholder="Author" oninput="selectedProfileBookId = null" />
+        <select id="bookStatus">
+          <option value="NOT_YET_READ" id="t-st-not-read">Not Yet Read</option>
+          <option value="READING" id="t-st-reading">Reading</option>
+          <option value="READ" id="t-st-read">Read</option>
+        </select>
+        <button id="t-btn-add-profile" onclick="addBookToProfile()">Add to Profile</button>
+      </div>
+    </div>
+
+    <div id="mode-library-form" class="hidden">
+      <div class="row">
+        <div class="autocomplete-wrap">
+          <input id="bookTitleLibrary" autocomplete="off" placeholder="Book Title" oninput="handleLibraryTitleInput()" />
+          <div id="libraryTitlePreview" class="preview-list"></div>
+        </div>
+        <input id="bookAuthorLibrary" placeholder="Author" />
+        <button id="t-btn-add-library" onclick="addBookToLibrary()">Add to Library</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2 id="t-list-heading">Profile Reading List</h2>
+    <div class="row">
+      <input id="viewUserId" placeholder="Profile ID to load..." />
+      <select id="filterStatus" onchange="loadProfileBooks()">
+        <option value="ALL" id="t-flt-all">All</option>
+        <option value="NOT_YET_READ" id="t-flt-not-read">Not Yet Read</option>
+        <option value="READING" id="t-flt-reading">Reading</option>
+        <option value="READ" id="t-flt-read">Read</option>
+      </select>
+      <button id="t-btn-load" onclick="loadProfileBooks()">Load List</button>
+    </div>
+    <div id="profileBooksList"></div>
+  </section>
+
+  <script>
+    const API_BASE = "https://pg63hemyb2.execute-api.us-east-1.amazonaws.com/dev";
+    let currentLang = "en";
+    let currentAddMode = "profile";
+    let editingKey = null;
+    let selectedProfileBookId = null;
+    const previewTimers = {};
+    const previewCache = {};
+
+    const COPY = {
+      en: {
+        title: "Book Reader",
+        closeBanner: "Close message",
+        searchHeading: "Search Books & Profiles",
+        optBooks: "Books",
+        optProfiles: "Profiles",
+        searchPlaceholder: "Title, author, or profile ID...",
+        btnSearch: "Search",
+        addHeading: "Add Books",
+        tabProfile: "Add to Profile",
+        tabLibrary: "Library Only",
+        userPlaceholder: "Profile ID (e.g. ana)",
+        titlePlaceholder: "Book Title",
+        authorPlaceholder: "Author",
+        stNotRead: "Not Yet Read",
+        stReading: "Reading",
+        stRead: "Read",
+        fltAll: "All",
+        btnAddProfile: "Add to Profile",
+        btnAddLibrary: "Add to Library",
+        listHeading: "Profile Reading List",
+        viewPlaceholder: "Profile ID to load...",
+        btnLoad: "Load List",
+        btnEdit: "Edit",
+        btnSave: "Save",
+        btnCancel: "Cancel",
+        btnDelete: "Delete",
+        registeredBadge: "Registered",
+        alreadyRegisteredNotice: "This book is already registered in the library.",
+        emptyProfileList: "No books in this list.",
+        confirmDeleteLibrary: "Delete this book from the library and all profiles?",
+        confirmDeleteProfile: "Delete this book from this profile list only (keep in library)?",
+        errMissingProfile: "Please enter a Profile ID.",
+        errMissingBook: "Please enter both Book Title and Author.",
+        errDeleteLibrary: "Failed to delete book from library.",
+        errDeleteProfile: "Failed to delete book from profile list.",
+        errCorsOrNetwork: "Request blocked or unreachable (check API Gateway URL, CORS, and stage deployment)."
+      },
+      "pt-br": {
+        title: "Leitor de Livros",
+        closeBanner: "Fechar mensagem",
+        searchHeading: "Buscar Livros e Perfis",
+        optBooks: "Livros",
+        optProfiles: "Perfis",
+        searchPlaceholder: "Título, autor ou ID do perfil...",
+        btnSearch: "Buscar",
+        addHeading: "Adicionar Livros",
+        tabProfile: "Adicionar ao Perfil",
+        tabLibrary: "Apenas Biblioteca",
+        userPlaceholder: "ID do Perfil (ex.: ana)",
+        titlePlaceholder: "Título do Livro",
+        authorPlaceholder: "Autor",
+        stNotRead: "Ainda não lido",
+        stReading: "Lendo",
+        stRead: "Lido",
+        fltAll: "Todos",
+        btnAddProfile: "Adicionar ao Perfil",
+        btnAddLibrary: "Adicionar à Biblioteca",
+        listHeading: "Lista de Leitura do Perfil",
+        viewPlaceholder: "ID do perfil para carregar...",
+        btnLoad: "Carregar Lista",
+        btnEdit: "Editar",
+        btnSave: "Salvar",
+        btnCancel: "Cancelar",
+        btnDelete: "Excluir",
+        registeredBadge: "Cadastrado",
+        alreadyRegisteredNotice: "Este livro já está cadastrado na biblioteca.",
+        emptyProfileList: "Nenhum livro nesta lista.",
+        confirmDeleteLibrary: "Excluir este livro da biblioteca e de todos os perfis?",
+        confirmDeleteProfile: "Excluir este livro apenas da lista deste perfil (manter na biblioteca)?",
+        errMissingProfile: "Informe o ID do perfil.",
+        errMissingBook: "Informe o Título do Livro e o Autor.",
+        errDeleteLibrary: "Falha ao excluir o livro da biblioteca.",
+        errDeleteProfile: "Falha ao excluir o livro da lista do perfil.",
+        errCorsOrNetwork: "Requisição bloqueada ou inacessível (verifique URL da API, CORS e implantação do estágio)."
+      }
+    };
+
+    function showBanner(type, text) {
+      const el = document.getElementById("feedbackBanner");
+      const textEl = document.getElementById("feedbackText");
+      textEl.textContent = text;
+      el.className = `banner ${type}`;
+    }
+
+    function hideBanner() {
+      const el = document.getElementById("feedbackBanner");
+      const textEl = document.getElementById("feedbackText");
+      textEl.textContent = "";
+      el.className = "banner";
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    async function parseApiResponse(res, fallbackMsg) {
+      const raw = await res.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        throw new Error(data.error || data.message || `${fallbackMsg} (HTTP ${res.status})`);
+      }
+      return data;
+    }
+
+    function hidePreview(containerId) {
+      const el = document.getElementById(containerId);
+      if (el) {
+        el.classList.remove("open");
+        el.innerHTML = "";
+      }
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".autocomplete-wrap")) {
+        hidePreview("searchPreview");
+        hidePreview("profileTitlePreview");
+        hidePreview("libraryTitlePreview");
+      }
+    });
+
+    function fetchBookSuggestions(query, containerId, onSelectFnName) {
+      clearTimeout(previewTimers[containerId]);
+      const trimmed = query.trim();
+      if (!trimmed) {
+        hidePreview(containerId);
+        return;
+      }
+
+      previewTimers[containerId] = setTimeout(async () => {
+        try {
+          const res = await fetch(`${API_BASE}/search?type=books&q=${encodeURIComponent(trimmed)}&lang=${currentLang}`, {
+            headers: headers()
+          });
+          if (!res.ok) {
+            hidePreview(containerId);
+            return;
+          }
+          const data = await res.json();
+          const matches = (data.results || []).slice(0, 6);
+          if (!matches.length) {
+            hidePreview(containerId);
+            return;
+          }
+          previewCache[containerId] = matches;
+          const c = COPY[currentLang];
+          const box = document.getElementById(containerId);
+          box.innerHTML = matches.map((b, idx) => `
+            <div class="preview-item" onclick="${onSelectFnName}('${containerId}', ${idx})">
+              <span><strong>${escapeHtml(b.Title)}</strong> — ${escapeHtml(b.Author)}</span>
+              <span class="preview-badge">${c.registeredBadge}</span>
+            </div>
+          `).join("");
+          box.classList.add("open");
+        } catch {
+          hidePreview(containerId);
+        }
+      }, 200);
+    }
+
+    function handleSearchPreviewInput() {
+      if (document.getElementById("searchType").value !== "books") {
+        hidePreview("searchPreview");
+        return;
+      }
+      fetchBookSuggestions(
+        document.getElementById("searchQuery").value,
+        "searchPreview",
+        "selectFromSearchPreview"
+      );
+    }
+
+    function selectFromSearchPreview(containerId, idx) {
+      const book = (previewCache[containerId] || [])[idx];
+      hidePreview(containerId);
+      if (!book) return;
+      document.getElementById("searchQuery").value = book.Title;
+      runSearch();
+    }
+
+    function handleProfileTitleInput() {
+      selectedProfileBookId = null;
+      fetchBookSuggestions(
+        document.getElementById("bookTitleProfile").value,
+        "profileTitlePreview",
+        "selectFromProfilePreview"
+      );
+    }
+
+    function selectFromProfilePreview(containerId, idx) {
+      const book = (previewCache[containerId] || [])[idx];
+      hidePreview(containerId);
+      if (!book) return;
+      selectedProfileBookId = book.BookId;
+      document.getElementById("bookTitleProfile").value = book.Title;
+      document.getElementById("bookAuthorProfile").value = book.Author;
+    }
+
+    function handleLibraryTitleInput() {
+      fetchBookSuggestions(
+        document.getElementById("bookTitleLibrary").value,
+        "libraryTitlePreview",
+        "selectFromLibraryPreview"
+      );
+    }
+
+    function selectFromLibraryPreview(containerId, idx) {
+      const book = (previewCache[containerId] || [])[idx];
+      hidePreview(containerId);
+      if (!book) return;
+      document.getElementById("bookTitleLibrary").value = book.Title;
+      document.getElementById("bookAuthorLibrary").value = book.Author;
+      showBanner("error", COPY[currentLang].alreadyRegisteredNotice);
+    }
+
+    function setAddMode(mode) {
+      currentAddMode = mode;
+      const isProfile = mode === "profile";
+      document.getElementById("mode-profile-form").classList.toggle("hidden", !isProfile);
+      document.getElementById("mode-library-form").classList.toggle("hidden", isProfile);
+      document.getElementById("tab-profile").className = isProfile ? "" : "tab-inactive";
+      document.getElementById("tab-library").className = isProfile ? "tab-inactive" : "";
+    }
+
+    function setLang(lang) {
+      currentLang = lang;
+      document.documentElement.lang = lang;
+      const c = COPY[lang];
+      document.getElementById("t-title").textContent = c.title;
+      document.getElementById("btn-close-banner").setAttribute("aria-label", c.closeBanner);
+      document.getElementById("btn-close-banner").setAttribute("title", c.closeBanner);
+      document.getElementById("t-search-heading").textContent = c.searchHeading;
+      document.getElementById("t-opt-books").textContent = c.optBooks;
+      document.getElementById("t-opt-profiles").textContent = c.optProfiles;
+      document.getElementById("searchQuery").placeholder = c.searchPlaceholder;
+      document.getElementById("t-btn-search").textContent = c.btnSearch;
+      document.getElementById("t-add-heading").textContent = c.addHeading;
+      document.getElementById("tab-profile").textContent = c.tabProfile;
+      document.getElementById("tab-library").textContent = c.tabLibrary;
+      document.getElementById("profileUserId").placeholder = c.userPlaceholder;
+      document.getElementById("bookTitleProfile").placeholder = c.titlePlaceholder;
+      document.getElementById("bookAuthorProfile").placeholder = c.authorPlaceholder;
+      document.getElementById("bookTitleLibrary").placeholder = c.titlePlaceholder;
+      document.getElementById("bookAuthorLibrary").placeholder = c.authorPlaceholder;
+      document.getElementById("t-st-not-read").textContent = c.stNotRead;
+      document.getElementById("t-st-reading").textContent = c.stReading;
+      document.getElementById("t-st-read").textContent = c.stRead;
+      document.getElementById("t-flt-all").textContent = c.fltAll;
+      document.getElementById("t-flt-not-read").textContent = c.stNotRead;
+      document.getElementById("t-flt-reading").textContent = c.stReading;
+      document.getElementById("t-flt-read").textContent = c.stRead;
+      document.getElementById("t-btn-add-profile").textContent = c.btnAddProfile;
+      document.getElementById("t-btn-add-library").textContent = c.btnAddLibrary;
+      document.getElementById("t-list-heading").textContent = c.listHeading;
+      document.getElementById("viewUserId").placeholder = c.viewPlaceholder;
+      document.getElementById("t-btn-load").textContent = c.btnLoad;
+      if (document.getElementById("searchResults").innerHTML) runSearch();
+      if (document.getElementById("viewUserId").value.trim()) loadProfileBooks();
+    }
+
+    function headers() {
+      return { "Content-Type": "application/json", "Accept-Language": currentLang };
+    }
+
+    function startInlineEdit(key) {
+      editingKey = key;
+      if (key.startsWith("search:")) runSearch();
+      if (key.startsWith("profile:")) loadProfileBooks();
+    }
+
+    function cancelInlineEdit(key) {
+      editingKey = null;
+      if (key.startsWith("search:")) runSearch();
+      if (key.startsWith("profile:")) loadProfileBooks();
+    }
+
+    async function saveInlineEdit(bookId, keyPrefix) {
+      const c = COPY[currentLang];
+      const titleInput = document.getElementById(`edit-title-${keyPrefix}-${bookId}`);
+      const authorInput = document.getElementById(`edit-author-${keyPrefix}-${bookId}`);
+      const newTitle = (titleInput?.value || "").trim();
+      const newAuthor = (authorInput?.value || "").trim();
+
+      if (!newTitle || !newAuthor) {
+        showBanner("error", c.errMissingBook);
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/books/${encodeURIComponent(bookId)}?lang=${currentLang}`, {
+          method: "PUT",
+          headers: headers(),
+          body: JSON.stringify({ title: newTitle, author: newAuthor })
+        });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        editingKey = null;
+        showBanner("success", data.message);
+        if (document.getElementById("searchResults").innerHTML) runSearch();
+        if (document.getElementById("viewUserId").value.trim()) loadProfileBooks();
+      } catch (err) {
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+
+    async function runSearch() {
+      hidePreview("searchPreview");
+      const c = COPY[currentLang];
+      const type = document.getElementById("searchType").value;
+      const q = encodeURIComponent(document.getElementById("searchQuery").value.trim());
+      const container = document.getElementById("searchResults");
+
+      try {
+        const res = await fetch(`${API_BASE}/search?type=${type}&q=${q}&lang=${currentLang}`, { headers: headers() });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        container.innerHTML = (data.results || []).map(r => {
+          if (type === "profiles") {
+            return `<div class="card"><span>${escapeHtml(r.userId)} (${r.totalBooks})</span></div>`;
+          }
+          const key = `search:${r.BookId}`;
+          if (editingKey === key) {
+            return `
+              <div class="card">
+                <div class="inline-edit">
+                  <input id="edit-title-search-${escapeHtml(r.BookId)}" value="${escapeHtml(r.Title)}" placeholder="${c.titlePlaceholder}" />
+                  <input id="edit-author-search-${escapeHtml(r.BookId)}" value="${escapeHtml(r.Author)}" placeholder="${c.authorPlaceholder}" />
+                </div>
+                <div class="actions">
+                  <button class="success" onclick="saveInlineEdit('${escapeHtml(r.BookId)}', 'search')">${c.btnSave}</button>
+                  <button class="secondary" onclick="cancelInlineEdit('${key}')">${c.btnCancel}</button>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="card">
+              <span><strong>${escapeHtml(r.Title)}</strong> — ${escapeHtml(r.Author)}</span>
+              <div class="actions">
+                <button class="secondary" onclick="startInlineEdit('${key}')">${c.btnEdit}</button>
+                <button class="danger" onclick="deleteBookFromLibrary('${escapeHtml(r.BookId)}')">${c.btnDelete}</button>
+              </div>
+            </div>`;
+        }).join("");
+      } catch (err) {
+        container.innerHTML = "";
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+
+    async function deleteBookFromLibrary(bookId) {
+      const c = COPY[currentLang];
+      if (!confirm(c.confirmDeleteLibrary)) return;
+
+      try {
+        const res = await fetch(`${API_BASE}/books/${encodeURIComponent(bookId)}?lang=${currentLang}`, {
+          method: "DELETE",
+          headers: headers()
+        });
+        const data = await parseApiResponse(res, c.errDeleteLibrary);
+        showBanner("success", data.message);
+        if (document.getElementById("searchResults").innerHTML) runSearch();
+        if (document.getElementById("viewUserId").value.trim()) loadProfileBooks();
+      } catch (err) {
+        const msg = err instanceof TypeError ? `${c.errDeleteLibrary}: ${c.errCorsOrNetwork}` : err.message;
+        showBanner("error", msg);
+      }
+    }
+
+    async function deleteBookFromProfile(userId, bookId) {
+      const c = COPY[currentLang];
+      if (!confirm(c.confirmDeleteProfile)) return;
+
+      try {
+        const res = await fetch(`${API_BASE}/profiles/${encodeURIComponent(userId)}/books/${encodeURIComponent(bookId)}?lang=${currentLang}`, {
+          method: "DELETE",
+          headers: headers()
+        });
+        const data = await parseApiResponse(res, c.errDeleteProfile);
+        showBanner("success", data.message);
+        loadProfileBooks();
+      } catch (err) {
+        const msg = err instanceof TypeError ? `${c.errDeleteProfile}: ${c.errCorsOrNetwork}` : err.message;
+        showBanner("error", msg);
+      }
+    }
+
+    async function addBookToLibrary() {
+      hidePreview("libraryTitlePreview");
+      const c = COPY[currentLang];
+      const title = document.getElementById("bookTitleLibrary").value.trim();
+      const author = document.getElementById("bookAuthorLibrary").value.trim();
+      if (!title || !author) {
+        showBanner("error", c.errMissingBook);
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/books?lang=${currentLang}`, {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ title, author })
+        });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        showBanner("success", data.message);
+        document.getElementById("bookTitleLibrary").value = "";
+        document.getElementById("bookAuthorLibrary").value = "";
+      } catch (err) {
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+
+    async function addBookToProfile() {
+      hidePreview("profileTitlePreview");
+      const c = COPY[currentLang];
+      const userId = document.getElementById("profileUserId").value.trim();
+      const title = document.getElementById("bookTitleProfile").value.trim();
+      const author = document.getElementById("bookAuthorProfile").value.trim();
+      const status = document.getElementById("bookStatus").value;
+
+      if (!userId) {
+        showBanner("error", c.errMissingProfile);
+        return;
+      }
+      if (!title || !author) {
+        showBanner("error", c.errMissingBook);
+        return;
+      }
+
+      const payload = { title, author, status };
+      if (selectedProfileBookId) {
+        payload.bookId = selectedProfileBookId;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/profiles/${encodeURIComponent(userId)}/books?lang=${currentLang}`, {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify(payload)
+        });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        selectedProfileBookId = null;
+        showBanner("success", data.message);
+        document.getElementById("viewUserId").value = userId;
+        loadProfileBooks();
+      } catch (err) {
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+
+    async function updateStatus(userId, bookId, status) {
+      const c = COPY[currentLang];
+      try {
+        const res = await fetch(`${API_BASE}/profiles/${encodeURIComponent(userId)}/books/${encodeURIComponent(bookId)}?lang=${currentLang}`, {
+          method: "PUT",
+          headers: headers(),
+          body: JSON.stringify({ status })
+        });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        showBanner("success", data.message);
+        loadProfileBooks();
+      } catch (err) {
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+
+    async function loadProfileBooks() {
+      const c = COPY[currentLang];
+      const userId = document.getElementById("viewUserId").value.trim();
+      const filterStatus = document.getElementById("filterStatus").value;
+      const container = document.getElementById("profileBooksList");
+
+      if (!userId) {
+        container.innerHTML = "";
+        showBanner("error", c.errMissingProfile);
+        return;
+      }
+
+      const statusParam = filterStatus && filterStatus !== "ALL" ? `&status=${encodeURIComponent(filterStatus)}` : "";
+
+      try {
+        const res = await fetch(`${API_BASE}/profiles/${encodeURIComponent(userId)}/books?lang=${currentLang}${statusParam}`, { headers: headers() });
+        const data = await parseApiResponse(res, c.errCorsOrNetwork);
+        const books = data.books || [];
+        if (books.length === 0) {
+          container.innerHTML = `<div class="card"><span>${c.emptyProfileList}</span></div>`;
+          return;
+        }
+        container.innerHTML = books.map(b => {
+          const key = `profile:${b.BookId}`;
+          if (editingKey === key) {
+            return `
+              <div class="card">
+                <div class="inline-edit">
+                  <input id="edit-title-profile-${escapeHtml(b.BookId)}" value="${escapeHtml(b.Title)}" placeholder="${c.titlePlaceholder}" />
+                  <input id="edit-author-profile-${escapeHtml(b.BookId)}" value="${escapeHtml(b.Author)}" placeholder="${c.authorPlaceholder}" />
+                </div>
+                <div class="actions">
+                  <button class="success" onclick="saveInlineEdit('${escapeHtml(b.BookId)}', 'profile')">${c.btnSave}</button>
+                  <button class="secondary" onclick="cancelInlineEdit('${key}')">${c.btnCancel}</button>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="card">
+              <div><strong>${escapeHtml(b.Title)}</strong> — ${escapeHtml(b.Author)}</div>
+              <div class="actions">
+                <select onchange="updateStatus('${escapeHtml(userId)}', '${escapeHtml(b.BookId)}', this.value)">
+                  <option value="NOT_YET_READ" ${b.Status === "NOT_YET_READ" ? "selected" : ""}>${c.stNotRead}</option>
+                  <option value="READING" ${b.Status === "READING" ? "selected" : ""}>${c.stReading}</option>
+                  <option value="READ" ${b.Status === "READ" ? "selected" : ""}>${c.stRead}</option>
+                </select>
+                <button class="secondary" onclick="startInlineEdit('${key}')">${c.btnEdit}</button>
+                <button class="danger" onclick="deleteBookFromProfile('${escapeHtml(userId)}', '${escapeHtml(b.BookId)}')">${c.btnDelete}</button>
+              </div>
+            </div>`;
+        }).join("");
+      } catch (err) {
+        container.innerHTML = "";
+        showBanner("error", err.message || c.errCorsOrNetwork);
+      }
+    }
+  </script>
+</body>
+</html>
